@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <PARAMETERS>
+  <PARAM id="mode" value="0"/>
   <PARAM id="style" value="3"/>
   <PARAM id="instrument" value="9"/>
   <PARAM id="pan" value="45.0"/>

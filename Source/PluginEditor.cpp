@@ -2,10 +2,10 @@
 #include <cmath>
 
 //==============================================================================
-// StageRadarComponent (2D Stereo Acoustic Stage)
+// StageRadarComponent (Supports Single Track Node & Multi-Track Master Hub)
 //==============================================================================
-StageRadarComponent::StageRadarComponent(juce::AudioProcessorValueTreeState& apvtsRef)
-    : apvts(apvtsRef)
+StageRadarComponent::StageRadarComponent(AutoMixStageStudioAudioProcessor& proc)
+    : processor(proc)
 {
 }
 
@@ -28,13 +28,12 @@ void StageRadarComponent::paint(juce::Graphics& g)
 {
     auto bounds = getLocalBounds().toFloat();
 
-    // Radar background
     juce::ColourGradient bgGrad(juce::Colour(0xff0b1024), bounds.getCentreX(), bounds.getY(),
                                 juce::Colour(0xff070a16), bounds.getCentreX(), bounds.getBottom(), false);
     g.setGradientFill(bgGrad);
     g.fillRoundedRectangle(bounds, 10.0f);
 
-    g.setColour(StageColors::borderBlue.withAlpha(0.5f));
+    g.setColour(StageColors::borderBlue.withAlpha(0.55f));
     g.drawRoundedRectangle(bounds.reduced(0.5f), 10.0f, 1.2f);
 
     auto inner = bounds.reduced(16.0f);
@@ -42,7 +41,6 @@ void StageRadarComponent::paint(juce::Graphics& g)
     float bottomY = inner.getBottom() - 24.0f;
     float maxRadius = juce::jmin(inner.getWidth() * 0.46f, inner.getHeight() - 48.0f);
 
-    // Concentric depth arcs (purple/blue glow)
     for (int i = 1; i <= 4; ++i)
     {
         float r = maxRadius * (static_cast<float>(i) / 4.0f);
@@ -54,7 +52,6 @@ void StageRadarComponent::paint(juce::Graphics& g)
         g.strokePath(arc, juce::PathStrokeType(1.1f));
     }
 
-    // Radial angle lines (Center, -45, +45)
     g.setColour(StageColors::accentPurple.withAlpha(0.16f));
     const float angles[3] = { 0.0f, -0.785398f, 0.785398f };
     for (float a : angles)
@@ -64,15 +61,12 @@ void StageRadarComponent::paint(juce::Graphics& g)
         g.drawLine(cx, bottomY, ex, ey, 1.0f);
     }
 
-    // Labels
     g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
     g.setColour(StageColors::textSecondary.withAlpha(0.75f));
     g.drawText("FONDO / REVERB", inner.removeFromTop(16.0f).toNearestInt(), juce::Justification::centred);
-
     g.drawText("100% IZQ (L)", static_cast<int>(bounds.getX() + 12), static_cast<int>(bottomY - 8), 80, 16, juce::Justification::left);
     g.drawText("100% DER (R)", static_cast<int>(bounds.getRight() - 92), static_cast<int>(bottomY - 8), 80, 16, juce::Justification::right);
 
-    // Mix position dot at bottom center
     g.setColour(StageColors::accentBlue);
     g.fillEllipse(cx - 5.0f, bottomY - 5.0f, 10.0f, 10.0f);
     g.setColour(StageColors::accentBlue.withAlpha(0.35f));
@@ -80,60 +74,111 @@ void StageRadarComponent::paint(juce::Graphics& g)
     g.setColour(StageColors::textSecondary);
     g.drawText("PUESTO DE MEZCLA", static_cast<int>(cx - 65), static_cast<int>(bottomY + 8), 130, 14, juce::Justification::centred);
 
-    // Ghost reference nodes for other instruments in current style
-    int styleIdx = static_cast<int>(apvts.getRawParameterValue("style")->load());
-    int instIdx  = static_cast<int>(apvts.getRawParameterValue("instrument")->load());
+    auto& apvts = processor.getAPVTS();
 
-    for (int i = 0; i < 8; ++i)
+    if (processor.isMasterHubMode())
     {
-        if (i == instIdx) continue;
-        auto prof = PresetManager::getRecommendedProfile(styleIdx, i);
-        auto pt = stageToScreen(prof.pan, prof.reverb);
-        auto ghostCol = (i % 2 == 0) ? StageColors::accentPurple : StageColors::accentBlue;
-        g.setColour(ghostCol.withAlpha(0.24f));
-        g.fillEllipse(pt.x - 6.0f, pt.y - 6.0f, 12.0f, 12.0f);
+        auto tracks = StageHub::getInstance().getTrackNodesSnapshot();
+        if (tracks.empty())
+        {
+            g.setFont(juce::Font(juce::FontOptions(13.0f, juce::Font::bold)));
+            g.setColour(StageColors::accentPurple);
+            g.drawText("Inserta AutoMix Stage Studio en tus pistas (modo Track Node)",
+                       bounds.toNearestInt(), juce::Justification::centred);
+            return;
+        }
+
+        if (selectedNodeId == 0)
+            selectedNodeId = tracks.front().id;
+
+        const juce::Colour nodePalette[6] = {
+            StageColors::accentPurple,
+            StageColors::accentBlue,
+            StageColors::accentCyan,
+            StageColors::accentElec,
+            StageColors::clipMagenta,
+            juce::Colour(0xff818cf8)
+        };
+
+        for (size_t idx = 0; idx < tracks.size(); ++idx)
+        {
+            const auto& t = tracks[idx];
+            auto pt = stageToScreen(t.pan, t.reverb);
+            bool isSelected = (t.id == selectedNodeId);
+            auto col = nodePalette[idx % 6];
+
+            if (isSelected)
+            {
+                g.setColour(col.withAlpha(0.25f));
+                g.fillEllipse(pt.x - 22.0f, pt.y - 22.0f, 44.0f, 44.0f);
+            }
+
+            float r = isSelected ? 13.0f : 10.0f;
+            g.setColour(t.mute ? juce::Colours::darkgrey : col);
+            g.fillEllipse(pt.x - r, pt.y - r, r * 2.0f, r * 2.0f);
+            g.setColour(isSelected ? juce::Colours::white : col.brighter(0.5f));
+            g.drawEllipse(pt.x - r, pt.y - r, r * 2.0f, r * 2.0f, isSelected ? 2.2f : 1.2f);
+
+            g.setFont(juce::Font(juce::FontOptions(isSelected ? 12.0f : 10.5f, isSelected ? juce::Font::bold : juce::Font::plain)));
+            g.setColour(isSelected ? StageColors::textPrimary : StageColors::textSecondary);
+            g.drawText(t.trackName, static_cast<int>(pt.x - 65), static_cast<int>(pt.y - r - 16), 130, 15, juce::Justification::centred);
+
+            if (isSelected)
+            {
+                juce::String panStr = std::abs(t.pan) < 1.0f ? "C"
+                                    : (t.pan < 0.0f ? "L" + juce::String(static_cast<int>(std::round(-t.pan))) + "%"
+                                                    : "R" + juce::String(static_cast<int>(std::round(t.pan))) + "%");
+                g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
+                g.setColour(StageColors::accentBlue);
+                g.drawText(panStr + " | " + juce::String(t.fader, 1) + " dB",
+                           static_cast<int>(pt.x - 65), static_cast<int>(pt.y + r + 2), 130, 14, juce::Justification::centred);
+            }
+        }
     }
+    else
+    {
+        // Single Track Node view + ghost nodes of other connected tracks
+        auto others = StageHub::getInstance().getTrackNodesSnapshot();
+        for (const auto& o : others)
+        {
+            if (o.id == processor.getNodeId()) continue;
+            auto pt = stageToScreen(o.pan, o.reverb);
+            g.setColour(StageColors::accentPurple.withAlpha(0.28f));
+            g.fillEllipse(pt.x - 6.0f, pt.y - 6.0f, 12.0f, 12.0f);
+            g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::plain)));
+            g.setColour(StageColors::textSecondary.withAlpha(0.55f));
+            g.drawText(o.trackName, static_cast<int>(pt.x - 45), static_cast<int>(pt.y - 18), 90, 12, juce::Justification::centred);
+        }
 
-    // Active draggable node
-    float pan    = apvts.getRawParameterValue("pan")->load();
-    float reverb = apvts.getRawParameterValue("reverb")->load();
-    float fader  = apvts.getRawParameterValue("fader")->load();
-    auto activePt = stageToScreen(pan, reverb);
+        float pan    = apvts.getRawParameterValue("pan")->load();
+        float reverb = apvts.getRawParameterValue("reverb")->load();
+        float fader  = apvts.getRawParameterValue("fader")->load();
+        auto activePt = stageToScreen(pan, reverb);
 
-    // Glow rings
-    g.setColour(StageColors::accentPurple.withAlpha(0.22f));
-    g.fillEllipse(activePt.x - 24.0f, activePt.y - 24.0f, 48.0f, 48.0f);
-    g.setColour(StageColors::accentBlue.withAlpha(0.35f));
-    g.fillEllipse(activePt.x - 17.0f, activePt.y - 17.0f, 34.0f, 34.0f);
+        g.setColour(StageColors::accentPurple.withAlpha(0.22f));
+        g.fillEllipse(activePt.x - 24.0f, activePt.y - 24.0f, 48.0f, 48.0f);
+        g.setColour(StageColors::accentBlue.withAlpha(0.35f));
+        g.fillEllipse(activePt.x - 17.0f, activePt.y - 17.0f, 34.0f, 34.0f);
 
-    // Node core (purple-to-blue gradient)
-    juce::ColourGradient nodeGrad(StageColors::accentPurple, activePt.x - 13.0f, activePt.y - 13.0f,
-                                  StageColors::accentBlue, activePt.x + 13.0f, activePt.y + 13.0f, false);
-    g.setGradientFill(nodeGrad);
-    g.fillEllipse(activePt.x - 13.0f, activePt.y - 13.0f, 26.0f, 26.0f);
-    g.setColour(juce::Colours::white);
-    g.drawEllipse(activePt.x - 13.0f, activePt.y - 13.0f, 26.0f, 26.0f, 2.0f);
+        juce::ColourGradient nodeGrad(StageColors::accentPurple, activePt.x - 13.0f, activePt.y - 13.0f,
+                                      StageColors::accentBlue, activePt.x + 13.0f, activePt.y + 13.0f, false);
+        g.setGradientFill(nodeGrad);
+        g.fillEllipse(activePt.x - 13.0f, activePt.y - 13.0f, 26.0f, 26.0f);
+        g.setColour(juce::Colours::white);
+        g.drawEllipse(activePt.x - 13.0f, activePt.y - 13.0f, 26.0f, 26.0f, 2.0f);
 
-    // Instrument name & readout
-    static const char* instNames[10] = {
-        "Voz Principal", "Coros", "Guitarra Solo", "Guitarra Ritmica",
-        "Bajo Electrico", "Bateria Kick", "Bateria Snare", "Percusion",
-        "Teclado / Piano", "Strings / Pad"
-    };
-    juce::String instName = (instIdx >= 0 && instIdx < 10) ? instNames[instIdx] : "Track";
+        g.setFont(juce::Font(juce::FontOptions(12.5f, juce::Font::bold)));
+        g.setColour(StageColors::textPrimary);
+        g.drawText(processor.getTrackName(), static_cast<int>(activePt.x - 75), static_cast<int>(activePt.y - 34), 150, 16, juce::Justification::centred);
 
-    g.setFont(juce::Font(juce::FontOptions(12.5f, juce::Font::bold)));
-    g.setColour(StageColors::textPrimary);
-    g.drawText(instName, static_cast<int>(activePt.x - 65), static_cast<int>(activePt.y - 34), 130, 16, juce::Justification::centred);
-
-    juce::String panStr = std::abs(pan) < 1.0f ? "C"
-                        : (pan < 0.0f ? "L" + juce::String(static_cast<int>(std::round(-pan))) + "%"
-                                      : "R" + juce::String(static_cast<int>(std::round(pan))) + "%");
-    juce::String infoStr = panStr + "  |  " + juce::String(fader, 1) + " dB";
-
-    g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::plain)));
-    g.setColour(StageColors::accentBlue);
-    g.drawText(infoStr, static_cast<int>(activePt.x - 65), static_cast<int>(activePt.y + 16), 130, 15, juce::Justification::centred);
+        juce::String panStr = std::abs(pan) < 1.0f ? "C"
+                            : (pan < 0.0f ? "L" + juce::String(static_cast<int>(std::round(-pan))) + "%"
+                                          : "R" + juce::String(static_cast<int>(std::round(pan))) + "%");
+        g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::plain)));
+        g.setColour(StageColors::accentBlue);
+        g.drawText(panStr + "  |  " + juce::String(fader, 1) + " dB",
+                   static_cast<int>(activePt.x - 65), static_cast<int>(activePt.y + 16), 130, 15, juce::Justification::centred);
+    }
 }
 
 void StageRadarComponent::updateFromMouse(juce::Point<float> pos)
@@ -144,24 +189,71 @@ void StageRadarComponent::updateFromMouse(juce::Point<float> pos)
     float maxRadius = juce::jmin(inner.getWidth() * 0.46f, inner.getHeight() - 48.0f);
     if (maxRadius <= 1.0f) return;
 
-    float normPan   = juce::jlimit(-1.0f, 1.0f, (pos.x - cx) / maxRadius);
-    float normDepth = juce::jlimit(0.0f, 1.0f, ((bottomY - pos.y) / maxRadius - 0.12f) / 0.85f);
+    float newPan   = juce::jlimit(-100.0f, 100.0f, ((pos.x - cx) / maxRadius) * 100.0f);
+    float newDepth = juce::jlimit(0.0f, 100.0f, (((bottomY - pos.y) / maxRadius - 0.12f) / 0.85f) * 100.0f);
 
-    if (auto* pPan = apvts.getParameter("pan"))
-        pPan->setValueNotifyingHost(pPan->convertTo0to1(normPan * 100.0f));
-
-    if (auto* pRev = apvts.getParameter("reverb"))
-        pRev->setValueNotifyingHost(pRev->convertTo0to1(normDepth * 100.0f));
+    if (processor.isMasterHubMode())
+    {
+        StageNodeState node;
+        if (StageHub::getInstance().getNodeById(selectedNodeId, node))
+        {
+            StageHub::getInstance().sendRemoteUpdate(
+                node.id, node.styleIndex, node.instrumentIndex,
+                newPan, node.fader, newDepth,
+                node.eqLow, node.eqMid, node.eqHigh, node.mute);
+        }
+    }
+    else
+    {
+        auto& apvts = processor.getAPVTS();
+        if (auto* pPan = apvts.getParameter("pan"))
+            pPan->setValueNotifyingHost(pPan->convertTo0to1(newPan));
+        if (auto* pRev = apvts.getParameter("reverb"))
+            pRev->setValueNotifyingHost(pRev->convertTo0to1(newDepth));
+    }
 
     repaint();
 }
 
 void StageRadarComponent::mouseDown(const juce::MouseEvent& e)
 {
-    isDragging = true;
-    if (auto* pPan = apvts.getParameter("pan"))    pPan->beginChangeGesture();
-    if (auto* pRev = apvts.getParameter("reverb")) pRev->beginChangeGesture();
-    updateFromMouse(e.position);
+    if (processor.isMasterHubMode())
+    {
+        auto tracks = StageHub::getInstance().getTrackNodesSnapshot();
+        float bestDist = 28.0f;
+        uint64_t hitId = 0;
+
+        for (const auto& t : tracks)
+        {
+            auto pt = stageToScreen(t.pan, t.reverb);
+            float d = pt.getDistanceFrom(e.position);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                hitId = t.id;
+            }
+        }
+
+        if (hitId != 0)
+        {
+            selectedNodeId = hitId;
+            if (onSelectionChanged) onSelectionChanged(selectedNodeId);
+        }
+
+        if (selectedNodeId != 0)
+        {
+            isDragging = true;
+            updateFromMouse(e.position);
+        }
+    }
+    else
+    {
+        isDragging = true;
+        auto& apvts = processor.getAPVTS();
+        if (auto* pPan = apvts.getParameter("pan"))    pPan->beginChangeGesture();
+        if (auto* pRev = apvts.getParameter("reverb")) pRev->beginChangeGesture();
+        updateFromMouse(e.position);
+    }
 }
 
 void StageRadarComponent::mouseDrag(const juce::MouseEvent& e)
@@ -174,8 +266,12 @@ void StageRadarComponent::mouseUp(const juce::MouseEvent&)
 {
     if (isDragging)
     {
-        if (auto* pPan = apvts.getParameter("pan"))    pPan->endChangeGesture();
-        if (auto* pRev = apvts.getParameter("reverb")) pRev->endChangeGesture();
+        if (!processor.isMasterHubMode())
+        {
+            auto& apvts = processor.getAPVTS();
+            if (auto* pPan = apvts.getParameter("pan"))    pPan->endChangeGesture();
+            if (auto* pRev = apvts.getParameter("reverb")) pRev->endChangeGesture();
+        }
         isDragging = false;
     }
 }
@@ -254,12 +350,17 @@ void StereoLedMeter::paint(juce::Graphics& g)
 AutoMixStageStudioAudioProcessorEditor::AutoMixStageStudioAudioProcessorEditor(AutoMixStageStudioAudioProcessor& p)
     : AudioProcessorEditor(&p),
       audioProcessor(p),
-      stageRadar(p.getAPVTS())
+      stageRadar(p)
 {
     setLookAndFeel(&stageLAF);
-    setSize(960, 620);
+    setSize(980, 630);
 
     auto& apvts = audioProcessor.getAPVTS();
+
+    // Mode selector (Track Node / Master Hub)
+    modeBox.addItemList({ "Track Node", "Master Hub" }, 1);
+    addAndMakeVisible(modeBox);
+    modeAtt = std::make_unique<ComboAtt>(apvts, "mode", modeBox);
 
     // Style & Instrument selectors
     styleBox.addItemList({ "Rock Latino", "Pop Moderno", "Metal / Hard Rock", "Balada / Acustico", "Electronica / Synth" }, 1);
@@ -268,17 +369,29 @@ AutoMixStageStudioAudioProcessorEditor::AutoMixStageStudioAudioProcessorEditor(A
 
     instrumentBox.addItemList({ "Voz Principal", "Coros / Harmonies", "Guitarra Solo", "Guitarra Ritmica",
                                 "Bajo Electrico", "Bateria Kick", "Bateria Snare", "Percusion",
-                                "Teclado / Piano", "Strings / Pad" }, 1);
+                                "Teclado / Piano", "Strings / Vientos" }, 1);
     addAndMakeVisible(instrumentBox);
-    instrumentAtt = std::make_unique<ComboAtt>(apvts, "instrument", instrumentBox);
+    instrumentBox.onChange = [this]
+    {
+        if (!isSyncingUI && audioProcessor.isMasterHubMode())
+            pushRemoteControlToHub();
+    };
 
-    // Auto button
+    // Auto / Auto All button
     autoButton.setColour(juce::TextButton::buttonColourId, StageColors::borderPurple);
     autoButton.onClick = [this]
     {
         int sIdx = juce::jmax(0, styleBox.getSelectedItemIndex());
-        int iIdx = juce::jmax(0, instrumentBox.getSelectedItemIndex());
-        audioProcessor.getPresetManager().applyAutoProfile(sIdx, iIdx);
+        if (audioProcessor.isMasterHubMode())
+        {
+            audioProcessor.applyAutoStageAll(sIdx);
+            syncRemoteControlsFromHub();
+        }
+        else
+        {
+            int iIdx = juce::jmax(0, instrumentBox.getSelectedItemIndex());
+            audioProcessor.getPresetManager().applyAutoProfile(sIdx, iIdx);
+        }
     };
     addAndMakeVisible(autoButton);
 
@@ -288,7 +401,6 @@ AutoMixStageStudioAudioProcessorEditor::AutoMixStageStudioAudioProcessorEditor(A
     addAndMakeVisible(nextPresetBtn);
     addAndMakeVisible(savePresetBtn);
     addAndMakeVisible(loadPresetBtn);
-
     refreshPresetBox();
 
     prevPresetBtn.onClick = [this]
@@ -304,13 +416,13 @@ AutoMixStageStudioAudioProcessorEditor::AutoMixStageStudioAudioProcessorEditor(A
     presetBox.onChange = [this]
     {
         int idx = presetBox.getSelectedItemIndex();
-        if (idx >= 0)
-            audioProcessor.getPresetManager().loadPreset(idx);
+        if (idx >= 0) audioProcessor.getPresetManager().loadPreset(idx);
     };
     savePresetBtn.onClick = [this] { audioProcessor.getPresetManager().savePresetToFile(this); };
     loadPresetBtn.onClick = [this] { audioProcessor.getPresetManager().loadPresetFromFile(this); };
 
     // Left: Stage Radar & Meters
+    stageRadar.onSelectionChanged = [this](uint64_t) { syncRemoteControlsFromHub(); };
     addAndMakeVisible(stageRadar);
     addAndMakeVisible(inputMeter);
     addAndMakeVisible(outputMeter);
@@ -319,43 +431,54 @@ AutoMixStageStudioAudioProcessorEditor::AutoMixStageStudioAudioProcessorEditor(A
     addAndMakeVisible(resetBtn);
     resetBtn.onClick = [this]
     {
-        auto resetP = [&](const juce::String& id, float val)
+        if (audioProcessor.isMasterHubMode())
         {
-            if (auto* param = audioProcessor.getAPVTS().getParameter(id))
+            StageNodeState node;
+            if (StageHub::getInstance().getNodeById(stageRadar.getSelectedNodeId(), node))
             {
-                param->beginChangeGesture();
-                param->setValueNotifyingHost(param->convertTo0to1(val));
-                param->endChangeGesture();
+                StageHub::getInstance().sendRemoteUpdate(
+                    node.id, node.styleIndex, node.instrumentIndex,
+                    0.0f, 0.0f, 20.0f, 0.0f, 0.0f, 0.0f, false);
+                syncRemoteControlsFromHub();
             }
-        };
-        resetP("pan", 0.0f);
-        resetP("fader", 0.0f);
-        resetP("reverb", 20.0f);
-        resetP("eqLow", 0.0f);
-        resetP("eqMid", 0.0f);
-        resetP("eqHigh", 0.0f);
-        resetP("mute", 0.0f);
+        }
+        else
+        {
+            auto resetP = [&](const juce::String& id, float val)
+            {
+                if (auto* param = audioProcessor.getAPVTS().getParameter(id))
+                {
+                    param->beginChangeGesture();
+                    param->setValueNotifyingHost(param->convertTo0to1(val));
+                    param->endChangeGesture();
+                }
+            };
+            resetP("pan", 0.0f);
+            resetP("fader", 0.0f);
+            resetP("reverb", 20.0f);
+            resetP("eqLow", 0.0f);
+            resetP("eqMid", 0.0f);
+            resetP("eqHigh", 0.0f);
+            resetP("mute", 0.0f);
+        }
     };
 
     muteBtn.setClickingTogglesState(true);
+    muteBtn.onClick = [this]
+    {
+        if (!isSyncingUI && audioProcessor.isMasterHubMode())
+            pushRemoteControlToHub();
+    };
     addAndMakeVisible(muteBtn);
-    muteAtt = std::make_unique<ButtonAtt>(apvts, "mute", muteBtn);
 
     // Knobs
-    setupKnob(panSlider,    panTitle,    panVal,    "Panorama",    StageColors::accentBlue,   0.0);
-    setupKnob(faderSlider,  faderTitle,  faderVal,  "Fader",       StageColors::accentElec,   0.0);
-    setupKnob(reverbSlider, reverbTitle, reverbVal, "Reverb",      StageColors::accentPurple, 20.0);
+    setupKnob(panSlider,    panTitle,    panVal,    "Panorama",    StageColors::accentBlue,   0.0, -100.0, 100.0, 0.1);
+    setupKnob(faderSlider,  faderTitle,  faderVal,  "Fader",       StageColors::accentElec,   0.0,  -24.0,  12.0, 0.1);
+    setupKnob(reverbSlider, reverbTitle, reverbVal, "Reverb",      StageColors::accentPurple, 20.0,   0.0, 100.0, 0.1);
 
-    setupKnob(eqLowSlider,  eqLowTitle,  eqLowVal,  "Bajos 150Hz", StageColors::accentPurple, 0.0);
-    setupKnob(eqMidSlider,  eqMidTitle,  eqMidVal,  "Medios 1.2k", StageColors::accentBlue,   0.0);
-    setupKnob(eqHighSlider, eqHighTitle, eqHighVal, "Agudos 6k",   StageColors::accentElec,   0.0);
-
-    panAtt    = std::make_unique<SliderAtt>(apvts, "pan",    panSlider);
-    faderAtt  = std::make_unique<SliderAtt>(apvts, "fader",  faderSlider);
-    reverbAtt = std::make_unique<SliderAtt>(apvts, "reverb", reverbSlider);
-    eqLowAtt  = std::make_unique<SliderAtt>(apvts, "eqLow",  eqLowSlider);
-    eqMidAtt  = std::make_unique<SliderAtt>(apvts, "eqMid",  eqMidSlider);
-    eqHighAtt = std::make_unique<SliderAtt>(apvts, "eqHigh", eqHighSlider);
+    setupKnob(eqLowSlider,  eqLowTitle,  eqLowVal,  "Bajos 150Hz", StageColors::accentPurple, 0.0,  -12.0,  12.0, 0.1);
+    setupKnob(eqMidSlider,  eqMidTitle,  eqMidVal,  "Medios 1.2k", StageColors::accentBlue,   0.0,  -12.0,  12.0, 0.1);
+    setupKnob(eqHighSlider, eqHighTitle, eqHighVal, "Agudos 6k",   StageColors::accentElec,   0.0,  -12.0,  12.0, 0.1);
 
     // Quick Reference buttons
     auto setupQuick = [this](juce::TextButton& btn, int instIndex)
@@ -370,6 +493,7 @@ AutoMixStageStudioAudioProcessorEditor::AutoMixStageStudioAudioProcessorEditor(A
     setupQuick(quickKickBtn, 5);
     setupQuick(quickPercBtn, 7);
 
+    updateModeState(true);
     startTimerHz(30);
 }
 
@@ -377,6 +501,98 @@ AutoMixStageStudioAudioProcessorEditor::~AutoMixStageStudioAudioProcessorEditor(
 {
     stopTimer();
     setLookAndFeel(nullptr);
+}
+
+void AutoMixStageStudioAudioProcessorEditor::updateModeState(bool force)
+{
+    bool isMaster = audioProcessor.isMasterHubMode();
+    if (!force && isMaster == lastMasterMode)
+        return;
+
+    lastMasterMode = isMaster;
+    auto& apvts = audioProcessor.getAPVTS();
+
+    if (isMaster)
+    {
+        // Detach local APVTS from Channel Strip so knobs control the selected Track Node remotely
+        panAtt.reset();
+        faderAtt.reset();
+        reverbAtt.reset();
+        eqLowAtt.reset();
+        eqMidAtt.reset();
+        eqHighAtt.reset();
+        muteAtt.reset();
+        instrumentAtt.reset();
+
+        autoButton.setButtonText("AUTO ALL");
+        autoButton.setColour(juce::TextButton::buttonColourId, StageColors::borderBlue);
+        syncRemoteControlsFromHub();
+    }
+    else
+    {
+        // Attach local APVTS for single Track Node editing
+        instrumentAtt = std::make_unique<ComboAtt>(apvts, "instrument", instrumentBox);
+        panAtt        = std::make_unique<SliderAtt>(apvts, "pan",    panSlider);
+        faderAtt      = std::make_unique<SliderAtt>(apvts, "fader",  faderSlider);
+        reverbAtt     = std::make_unique<SliderAtt>(apvts, "reverb", reverbSlider);
+        eqLowAtt      = std::make_unique<SliderAtt>(apvts, "eqLow",  eqLowSlider);
+        eqMidAtt      = std::make_unique<SliderAtt>(apvts, "eqMid",  eqMidSlider);
+        eqHighAtt     = std::make_unique<SliderAtt>(apvts, "eqHigh", eqHighSlider);
+        muteAtt       = std::make_unique<ButtonAtt>(apvts, "mute",   muteBtn);
+
+        autoButton.setButtonText("AUTO");
+        autoButton.setColour(juce::TextButton::buttonColourId, StageColors::borderPurple);
+    }
+
+    repaint();
+}
+
+void AutoMixStageStudioAudioProcessorEditor::syncRemoteControlsFromHub()
+{
+    if (!audioProcessor.isMasterHubMode())
+        return;
+
+    StageNodeState node;
+    if (!StageHub::getInstance().getNodeById(stageRadar.getSelectedNodeId(), node))
+    {
+        auto tracks = StageHub::getInstance().getTrackNodesSnapshot();
+        if (tracks.empty()) return;
+        stageRadar.setSelectedNodeId(tracks.front().id);
+        node = tracks.front();
+    }
+
+    isSyncingUI = true;
+    panSlider.setValue(node.pan, juce::dontSendNotification);
+    faderSlider.setValue(node.fader, juce::dontSendNotification);
+    reverbSlider.setValue(node.reverb, juce::dontSendNotification);
+    eqLowSlider.setValue(node.eqLow, juce::dontSendNotification);
+    eqMidSlider.setValue(node.eqMid, juce::dontSendNotification);
+    eqHighSlider.setValue(node.eqHigh, juce::dontSendNotification);
+    muteBtn.setToggleState(node.mute, juce::dontSendNotification);
+    instrumentBox.setSelectedItemIndex(node.instrumentIndex, juce::dontSendNotification);
+    isSyncingUI = false;
+}
+
+void AutoMixStageStudioAudioProcessorEditor::pushRemoteControlToHub()
+{
+    if (!audioProcessor.isMasterHubMode() || isSyncingUI)
+        return;
+
+    uint64_t targetId = stageRadar.getSelectedNodeId();
+    if (targetId == 0) return;
+
+    int sIdx = juce::jmax(0, styleBox.getSelectedItemIndex());
+    int iIdx = juce::jmax(0, instrumentBox.getSelectedItemIndex());
+
+    StageHub::getInstance().sendRemoteUpdate(
+        targetId, sIdx, iIdx,
+        static_cast<float>(panSlider.getValue()),
+        static_cast<float>(faderSlider.getValue()),
+        static_cast<float>(reverbSlider.getValue()),
+        static_cast<float>(eqLowSlider.getValue()),
+        static_cast<float>(eqMidSlider.getValue()),
+        static_cast<float>(eqHighSlider.getValue()),
+        muteBtn.getToggleState());
 }
 
 void AutoMixStageStudioAudioProcessorEditor::refreshPresetBox()
@@ -389,12 +605,19 @@ void AutoMixStageStudioAudioProcessorEditor::refreshPresetBox()
 }
 
 void AutoMixStageStudioAudioProcessorEditor::setupKnob(juce::Slider& slider, juce::Label& titleLbl, juce::Label& valueLbl,
-                                                       const juce::String& title, juce::Colour accent, double defaultVal)
+                                                       const juce::String& title, juce::Colour accent, double defaultVal,
+                                                       double minV, double maxV, double stepV)
 {
     slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    slider.setRange(minV, maxV, stepV);
     slider.setDoubleClickReturnValue(true, defaultVal);
     slider.setColour(juce::Slider::rotarySliderFillColourId, accent);
+    slider.onValueChange = [this]
+    {
+        if (!isSyncingUI && audioProcessor.isMasterHubMode())
+            pushRemoteControlToHub();
+    };
     addAndMakeVisible(slider);
 
     titleLbl.setText(title, juce::dontSendNotification);
@@ -411,56 +634,76 @@ void AutoMixStageStudioAudioProcessorEditor::setupKnob(juce::Slider& slider, juc
 
 void AutoMixStageStudioAudioProcessorEditor::applyQuickReference(int instrumentIndex)
 {
-    if (auto* param = audioProcessor.getAPVTS().getParameter("instrument"))
-    {
-        param->beginChangeGesture();
-        param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(instrumentIndex)));
-        param->endChangeGesture();
-    }
     int sIdx = juce::jmax(0, styleBox.getSelectedItemIndex());
-    audioProcessor.getPresetManager().applyAutoProfile(sIdx, instrumentIndex);
+    if (audioProcessor.isMasterHubMode())
+    {
+        StageNodeState node;
+        if (StageHub::getInstance().getNodeById(stageRadar.getSelectedNodeId(), node))
+        {
+            auto prof = PresetManager::getRecommendedProfile(sIdx, instrumentIndex, node.trackName);
+            StageHub::getInstance().sendRemoteUpdate(
+                node.id, sIdx, instrumentIndex,
+                prof.pan, prof.fader, prof.reverb,
+                prof.eqLow, prof.eqMid, prof.eqHigh, false);
+            syncRemoteControlsFromHub();
+        }
+    }
+    else
+    {
+        if (auto* param = audioProcessor.getAPVTS().getParameter("instrument"))
+        {
+            param->beginChangeGesture();
+            param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(instrumentIndex)));
+            param->endChangeGesture();
+        }
+        audioProcessor.getPresetManager().applyAutoProfile(sIdx, instrumentIndex);
+    }
 }
 
 void AutoMixStageStudioAudioProcessorEditor::updateKnobLabels()
 {
-    auto& apvts = audioProcessor.getAPVTS();
-    float pan    = apvts.getRawParameterValue("pan")->load();
-    float fader  = apvts.getRawParameterValue("fader")->load();
-    float reverb = apvts.getRawParameterValue("reverb")->load();
-    float eqLow  = apvts.getRawParameterValue("eqLow")->load();
-    float eqMid  = apvts.getRawParameterValue("eqMid")->load();
-    float eqHigh = apvts.getRawParameterValue("eqHigh")->load();
-
-    panVal.setText(juce::String(pan, 1) + " %", juce::dontSendNotification);
-    faderVal.setText(juce::String(fader, 1) + " dB", juce::dontSendNotification);
-    reverbVal.setText(juce::String(reverb, 1) + " %", juce::dontSendNotification);
-    eqLowVal.setText(juce::String(eqLow, 1) + " dB", juce::dontSendNotification);
-    eqMidVal.setText(juce::String(eqMid, 1) + " dB", juce::dontSendNotification);
-    eqHighVal.setText(juce::String(eqHigh, 1) + " dB", juce::dontSendNotification);
+    panVal.setText(juce::String(panSlider.getValue(), 1) + " %", juce::dontSendNotification);
+    faderVal.setText(juce::String(faderSlider.getValue(), 1) + " dB", juce::dontSendNotification);
+    reverbVal.setText(juce::String(reverbSlider.getValue(), 1) + " %", juce::dontSendNotification);
+    eqLowVal.setText(juce::String(eqLowSlider.getValue(), 1) + " dB", juce::dontSendNotification);
+    eqMidVal.setText(juce::String(eqMidSlider.getValue(), 1) + " dB", juce::dontSendNotification);
+    eqHighVal.setText(juce::String(eqHighSlider.getValue(), 1) + " dB", juce::dontSendNotification);
 }
 
 void AutoMixStageStudioAudioProcessorEditor::timerCallback()
 {
+    updateModeState(false);
+
+    if (audioProcessor.isMasterHubMode())
+    {
+        // Keep sliders synced if user dragged a node on the 2D radar
+        syncRemoteControlsFromHub();
+    }
+
     auto& eng = audioProcessor.getEngine();
     inputMeter.setLevels(eng.getInputPeakL(), eng.getInputPeakR());
     outputMeter.setLevels(eng.getOutputPeakL(), eng.getOutputPeakR());
     updateKnobLabels();
     stageRadar.repaint();
+    repaint(568, 86, 398, 40); // Refresh Channel Strip header with track name
 }
 
 void AutoMixStageStudioAudioProcessorEditor::paint(juce::Graphics& g)
 {
     g.fillAll(StageColors::bgDark);
 
+    const bool isMaster = audioProcessor.isMasterHubMode();
+    const int connectedCount = StageHub::getInstance().getConnectedTrackCount();
+
     // Top Header Panel
-    juce::Rectangle<float> headerRect(14.0f, 12.0f, static_cast<float>(getWidth() - 28), 62.0f);
+    juce::Rectangle<float> headerRect(14.0f, 12.0f, static_cast<float>(getWidth() - 28), 64.0f);
     g.setColour(StageColors::panelBg);
     g.fillRoundedRectangle(headerRect, 10.0f);
-    g.setColour(StageColors::borderPurple.withAlpha(0.65f));
-    g.drawRoundedRectangle(headerRect, 10.0f, 1.3f);
+    g.setColour((isMaster ? StageColors::accentBlue : StageColors::borderPurple).withAlpha(0.75f));
+    g.drawRoundedRectangle(headerRect, 10.0f, 1.4f);
 
-    // Vector Logo Badge (Purple -> Electric Blue)
-    juce::Rectangle<float> logoRect(26.0f, 22.0f, 42.0f, 42.0f);
+    // Vector Logo Badge
+    juce::Rectangle<float> logoRect(26.0f, 23.0f, 42.0f, 42.0f);
     juce::ColourGradient logoGrad(StageColors::accentPurple, logoRect.getX(), logoRect.getY(),
                                   StageColors::accentBlue, logoRect.getRight(), logoRect.getBottom(), false);
     g.setGradientFill(logoGrad);
@@ -469,17 +712,19 @@ void AutoMixStageStudioAudioProcessorEditor::paint(juce::Graphics& g)
     g.drawEllipse(logoRect.reduced(10.0f), 2.0f);
     g.fillEllipse(logoRect.getCentreX() - 3.0f, logoRect.getCentreY() - 3.0f, 6.0f, 6.0f);
 
-    // Title & Subtitle
-    g.setFont(juce::Font(juce::FontOptions(19.0f, juce::Font::bold)));
+    g.setFont(juce::Font(juce::FontOptions(18.5f, juce::Font::bold)));
     g.setColour(StageColors::accentBlue);
-    g.drawText("AutoMix Stage Studio", 80, 19, 250, 24, juce::Justification::left);
+    g.drawText("AutoMix Stage Studio", 80, 20, 220, 22, juce::Justification::left);
 
-    g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::plain)));
+    g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::plain)));
     g.setColour(StageColors::textSecondary);
-    g.drawText("Posicionador Acustico Estereo VST3", 80, 44, 250, 16, juce::Justification::left);
+    juce::String sub = isMaster
+        ? ("MASTER HUB  |  " + juce::String(connectedCount) + " Pistas Conectadas")
+        : ("TRACK NODE  |  " + audioProcessor.getTrackName());
+    g.drawText(sub, 80, 44, 240, 16, juce::Justification::left);
 
-    // Left Main Panel (Stage + Meters)
-    juce::Rectangle<float> leftPanel(14.0f, 86.0f, 540.0f, 492.0f);
+    // Left Main Panel
+    juce::Rectangle<float> leftPanel(14.0f, 88.0f, 550.0f, 500.0f);
     g.setColour(StageColors::panelBg);
     g.fillRoundedRectangle(leftPanel, 10.0f);
     g.setColour(StageColors::borderBlue.withAlpha(0.55f));
@@ -487,31 +732,38 @@ void AutoMixStageStudioAudioProcessorEditor::paint(juce::Graphics& g)
 
     g.setFont(juce::Font(juce::FontOptions(14.0f, juce::Font::bold)));
     g.setColour(StageColors::textPrimary);
-    g.drawText("Escenario Estereo 2D", 28, 96, 220, 20, juce::Justification::left);
+    g.drawText(isMaster ? "Escenario General 2D (Todas las Pistas)" : "Escenario Estereo 2D",
+               28, 98, 290, 20, juce::Justification::left);
 
-    g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::plain)));
+    g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::plain)));
     g.setColour(StageColors::textSecondary);
-    g.drawText("Arrastra el nodo para Pan (L/R) y Reverb", 270, 97, 270, 18, juce::Justification::right);
+    g.drawText("Arrastra nodos para Pan y Reverb", 320, 99, 230, 18, juce::Justification::right);
 
-    // Meters container
-    juce::Rectangle<float> meterBox(28.0f, 504.0f, 512.0f, 60.0f);
+    juce::Rectangle<float> meterBox(28.0f, 512.0f, 522.0f, 62.0f);
     g.setColour(StageColors::cardBg);
     g.fillRoundedRectangle(meterBox, 8.0f);
     g.setColour(StageColors::borderPurple.withAlpha(0.45f));
     g.drawRoundedRectangle(meterBox, 8.0f, 1.0f);
 
     // Right Main Panel (Channel Strip)
-    juce::Rectangle<float> rightPanel(568.0f, 86.0f, 378.0f, 492.0f);
+    juce::Rectangle<float> rightPanel(578.0f, 88.0f, 388.0f, 500.0f);
     g.setColour(StageColors::panelBg);
     g.fillRoundedRectangle(rightPanel, 10.0f);
     g.setColour(StageColors::borderPurple.withAlpha(0.65f));
     g.drawRoundedRectangle(rightPanel, 10.0f, 1.2f);
 
-    g.setFont(juce::Font(juce::FontOptions(14.0f, juce::Font::bold)));
-    g.setColour(StageColors::textPrimary);
-    g.drawText("Channel Strip", 584, 98, 160, 20, juce::Justification::left);
+    juce::String stripTitle = "Channel Strip";
+    if (isMaster)
+    {
+        StageNodeState sel;
+        if (StageHub::getInstance().getNodeById(stageRadar.getSelectedNodeId(), sel))
+            stripTitle = "Pista: " + sel.trackName;
+    }
 
-    // Sub-cards inside Channel Strip
+    g.setFont(juce::Font(juce::FontOptions(13.5f, juce::Font::bold)));
+    g.setColour(StageColors::textPrimary);
+    g.drawText(stripTitle, 594, 98, 210, 20, juce::Justification::left);
+
     auto drawSubCard = [&](juce::Rectangle<float> r, const juce::String& heading)
     {
         g.setColour(StageColors::cardBg);
@@ -524,40 +776,40 @@ void AutoMixStageStudioAudioProcessorEditor::paint(juce::Graphics& g)
         g.drawText(heading, static_cast<int>(r.getX() + 12), static_cast<int>(r.getY() + 8), 240, 16, juce::Justification::left);
     };
 
-    drawSubCard({ 582.0f, 132.0f, 350.0f, 146.0f }, "POSICION & NIVEL");
-    drawSubCard({ 582.0f, 290.0f, 350.0f, 146.0f }, "ECUALIZADOR 3 BANDAS");
-    drawSubCard({ 582.0f, 448.0f, 350.0f, 116.0f }, "REFERENCIA RAPIDA");
+    drawSubCard({ 592.0f, 134.0f, 360.0f, 146.0f }, "POSICION & NIVEL");
+    drawSubCard({ 592.0f, 292.0f, 360.0f, 146.0f }, "ECUALIZADOR 3 BANDAS");
+    drawSubCard({ 592.0f, 450.0f, 360.0f, 124.0f }, "REFERENCIA RAPIDA");
 
-    // Footer
     g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::plain)));
     g.setColour(StageColors::textSecondary.withAlpha(0.75f));
-    g.drawText("AutoMix Stage Studio VST3  |  Procesamiento DSP en Tiempo Real", 16, 588, 480, 20, juce::Justification::left);
-    g.drawText("Doble clic en perilla para resetear", getWidth() - 280, 588, 264, 20, juce::Justification::right);
+    g.drawText("AutoMix Stage Studio v2.0 VST3  |  Master Hub + Track Nodes", 16, 598, 480, 20, juce::Justification::left);
+    g.drawText("Doble clic en perilla para resetear", getWidth() - 280, 598, 264, 20, juce::Justification::right);
 }
 
 void AutoMixStageStudioAudioProcessorEditor::resized()
 {
-    // Top bar: Preset bar + Style + Instrument + Auto
-    prevPresetBtn.setBounds(330, 26, 26, 30);
-    presetBox.setBounds(360, 26, 175, 30);
-    nextPresetBtn.setBounds(539, 26, 26, 30);
-    savePresetBtn.setBounds(570, 26, 46, 30);
-    loadPresetBtn.setBounds(620, 26, 46, 30);
+    // Top bar
+    modeBox.setBounds(310, 28, 102, 30);
 
-    styleBox.setBounds(674, 26, 108, 30);
-    instrumentBox.setBounds(786, 26, 98, 30);
-    autoButton.setBounds(888, 26, 48, 30);
+    prevPresetBtn.setBounds(418, 28, 24, 30);
+    presetBox.setBounds(445, 28, 138, 30);
+    nextPresetBtn.setBounds(586, 28, 24, 30);
+    savePresetBtn.setBounds(614, 28, 44, 30);
+    loadPresetBtn.setBounds(661, 28, 44, 30);
+
+    styleBox.setBounds(712, 28, 104, 30);
+    instrumentBox.setBounds(820, 28, 72, 30);
+    autoButton.setBounds(896, 28, 62, 30);
 
     // Left: Stage Radar & Meters
-    stageRadar.setBounds(28, 126, 512, 368);
-    inputMeter.setBounds(40, 514, 236, 42);
-    outputMeter.setBounds(292, 514, 236, 42);
+    stageRadar.setBounds(28, 128, 522, 374);
+    inputMeter.setBounds(40, 522, 242, 42);
+    outputMeter.setBounds(298, 522, 242, 42);
 
     // Right: Channel Strip top buttons
-    resetBtn.setBounds(800, 94, 62, 26);
-    muteBtn.setBounds(868, 94, 64, 26);
+    resetBtn.setBounds(818, 96, 64, 26);
+    muteBtn.setBounds(888, 96, 64, 26);
 
-    // Knobs layout helper
     auto layoutKnob = [](juce::Slider& s, juce::Label& t, juce::Label& v, int x, int y)
     {
         s.setBounds(x + 14, y, 76, 76);
@@ -565,26 +817,25 @@ void AutoMixStageStudioAudioProcessorEditor::resized()
         v.setBounds(x, y + 93, 104, 16);
     };
 
-    layoutKnob(panSlider,    panTitle,    panVal,    594, 160);
-    layoutKnob(faderSlider,  faderTitle,  faderVal,  705, 160);
-    layoutKnob(reverbSlider, reverbTitle, reverbVal, 816, 160);
+    layoutKnob(panSlider,    panTitle,    panVal,    604, 162);
+    layoutKnob(faderSlider,  faderTitle,  faderVal,  718, 162);
+    layoutKnob(reverbSlider, reverbTitle, reverbVal, 832, 162);
 
-    layoutKnob(eqLowSlider,  eqLowTitle,  eqLowVal,  594, 318);
-    layoutKnob(eqMidSlider,  eqMidTitle,  eqMidVal,  705, 318);
-    layoutKnob(eqHighSlider, eqHighTitle, eqHighVal, 816, 318);
+    layoutKnob(eqLowSlider,  eqLowTitle,  eqLowVal,  604, 320);
+    layoutKnob(eqMidSlider,  eqMidTitle,  eqMidVal,  718, 320);
+    layoutKnob(eqHighSlider, eqHighTitle, eqHighVal, 832, 320);
 
-    // Quick Reference 2x3 grid
-    const int qx = 594;
-    const int qy1 = 478;
-    const int qy2 = 518;
-    const int qw = 104;
+    const int qx = 604;
+    const int qy1 = 482;
+    const int qy2 = 524;
+    const int qw = 108;
     const int qh = 30;
 
-    quickVozBtn.setBounds(qx,           qy1, qw, qh);
-    quickSoloBtn.setBounds(qx + 111,    qy1, qw, qh);
-    quickRitmBtn.setBounds(qx + 222,    qy1, qw, qh);
+    quickVozBtn.setBounds(qx,        qy1, qw, qh);
+    quickSoloBtn.setBounds(qx + 114, qy1, qw, qh);
+    quickRitmBtn.setBounds(qx + 228, qy1, qw, qh);
 
-    quickBajoBtn.setBounds(qx,          qy2, qw, qh);
-    quickKickBtn.setBounds(qx + 111,    qy2, qw, qh);
-    quickPercBtn.setBounds(qx + 222,    qy2, qw, qh);
+    quickBajoBtn.setBounds(qx,       qy2, qw, qh);
+    quickKickBtn.setBounds(qx + 114, qy2, qw, qh);
+    quickPercBtn.setBounds(qx + 228, qy2, qw, qh);
 }

@@ -41,7 +41,7 @@ public:
     void loadPreviousPreset();
 
     void applyAutoProfile(int styleIndex, int instrumentIndex);
-    static StageProfile getRecommendedProfile(int styleIndex, int instrumentIndex);
+    static StageProfile getRecommendedProfile(int styleIndex, int instrumentIndex, const juce::String& trackName = {});
 
     void savePresetToFile(juce::Component* parent);
     void loadPresetFromFile(juce::Component* parent);

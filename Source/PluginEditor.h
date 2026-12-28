@@ -3,19 +3,26 @@
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
 #include "StageLookAndFeel.h"
+#include <functional>
 
 class StageRadarComponent : public juce::Component
 {
 public:
-    explicit StageRadarComponent(juce::AudioProcessorValueTreeState& apvtsRef);
+    explicit StageRadarComponent(AutoMixStageStudioAudioProcessor& proc);
 
     void paint(juce::Graphics& g) override;
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
 
+    uint64_t getSelectedNodeId() const noexcept { return selectedNodeId; }
+    void setSelectedNodeId(uint64_t id) noexcept { selectedNodeId = id; repaint(); }
+
+    std::function<void(uint64_t)> onSelectionChanged;
+
 private:
-    juce::AudioProcessorValueTreeState& apvts;
+    AutoMixStageStudioAudioProcessor& processor;
+    uint64_t selectedNodeId = 0;
     bool isDragging = false;
 
     void updateFromMouse(juce::Point<float> pos);
@@ -50,15 +57,22 @@ public:
 private:
     void timerCallback() override;
     void setupKnob(juce::Slider& slider, juce::Label& titleLbl, juce::Label& valueLbl,
-                   const juce::String& title, juce::Colour accent, double defaultVal);
+                   const juce::String& title, juce::Colour accent, double defaultVal,
+                   double minV, double maxV, double stepV);
+    void updateModeState(bool force = false);
+    void syncRemoteControlsFromHub();
+    void pushRemoteControlToHub();
     void updateKnobLabels();
     void applyQuickReference(int instrumentIndex);
     void refreshPresetBox();
 
     AutoMixStageStudioAudioProcessor& audioProcessor;
     StageLookAndFeel stageLAF;
+    bool lastMasterMode = false;
+    bool isSyncingUI = false;
 
     // Header controls
+    juce::ComboBox modeBox;
     juce::ComboBox styleBox;
     juce::ComboBox instrumentBox;
     juce::TextButton autoButton { "AUTO" };
@@ -87,7 +101,6 @@ private:
     juce::Label  eqLowTitle, eqMidTitle, eqHighTitle;
     juce::Label  eqLowVal, eqMidVal, eqHighVal;
 
-    // Quick Reference buttons (6)
     juce::TextButton quickVozBtn  { "Voz" };
     juce::TextButton quickSoloBtn { "Gtr Solo" };
     juce::TextButton quickRitmBtn { "Gtr Ritm" };
@@ -95,15 +108,14 @@ private:
     juce::TextButton quickKickBtn { "Kick" };
     juce::TextButton quickPercBtn { "Percusion" };
 
-    // Attachments
     using SliderAtt = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
     using ComboAtt  = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
 
+    std::unique_ptr<ComboAtt>  modeAtt, styleAtt, instrumentAtt;
     std::unique_ptr<SliderAtt> panAtt, faderAtt, reverbAtt;
     std::unique_ptr<SliderAtt> eqLowAtt, eqMidAtt, eqHighAtt;
     std::unique_ptr<ButtonAtt> muteAtt;
-    std::unique_ptr<ComboAtt>  styleAtt, instrumentAtt;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AutoMixStageStudioAudioProcessorEditor)
 };

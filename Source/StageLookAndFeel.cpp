@@ -30,13 +30,11 @@ void StageLookAndFeel::drawRotarySlider(juce::Graphics& g,
     auto centre = bounds.getCentre();
     auto angle  = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
 
-    // Outer track
     juce::Path track;
     track.addCentredArc(centre.x, centre.y, radius, radius, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
     g.setColour(juce::Colour(0xff1e2948));
     g.strokePath(track, juce::PathStrokeType(4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    // Active arc (purple-to-blue neon accent)
     auto accentColour = slider.findColour(juce::Slider::rotarySliderFillColourId);
     if (accentColour.isTransparent())
         accentColour = StageColors::accentBlue;
@@ -48,7 +46,6 @@ void StageLookAndFeel::drawRotarySlider(juce::Graphics& g,
     g.setColour(accentColour);
     g.strokePath(valueArc, juce::PathStrokeType(4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    // Metallic dark knob body
     auto innerRadius = radius - 6.0f;
     juce::ColourGradient grad(juce::Colour(0xff1e2544), centre.x, centre.y - innerRadius,
                               juce::Colour(0xff0b0f22), centre.x, centre.y + innerRadius, false);
@@ -58,7 +55,6 @@ void StageLookAndFeel::drawRotarySlider(juce::Graphics& g,
     g.setColour(StageColors::borderPurple.withAlpha(0.55f));
     g.drawEllipse(centre.x - innerRadius, centre.y - innerRadius, innerRadius * 2.0f, innerRadius * 2.0f, 1.2f);
 
-    // Pointer indicator
     juce::Path pointer;
     auto pointerLen = innerRadius * 0.65f;
     pointer.addRoundedRectangle(-1.6f, -innerRadius + 3.0f, 3.2f, pointerLen, 1.5f);
@@ -125,10 +121,10 @@ void StageLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height, bo
 
 juce::Font StageLookAndFeel::getTextButtonFont(juce::TextButton&, int buttonHeight)
 {
-    return juce::Font(juce::FontOptions(juce::jmin(13.0f, static_cast<float>(buttonHeight) * 0.55f), juce::Font::bold));
+    return juce::Font(juce::FontOptions(juce::jmin(12.5f, static_cast<float>(buttonHeight) * 0.55f), juce::Font::bold));
 }
 
 juce::Font StageLookAndFeel::getComboBoxFont(juce::ComboBox&)
 {
-    return juce::Font(juce::FontOptions(13.0f, juce::Font::bold));
+    return juce::Font(juce::FontOptions(12.5f, juce::Font::bold));
 }

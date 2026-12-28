@@ -1,4 +1,5 @@
 #include "PresetManager.h"
+#include <cmath>
 
 PresetManager::PresetManager(juce::AudioProcessorValueTreeState& apvtsRef)
     : apvts(apvtsRef)
@@ -74,11 +75,8 @@ void PresetManager::loadPreviousPreset()
     loadPreset(next);
 }
 
-StageProfile PresetManager::getRecommendedProfile(int styleIndex, int instrumentIndex)
+StageProfile PresetManager::getRecommendedProfile(int styleIndex, int instrumentIndex, const juce::String& trackName)
 {
-    // Base profiles per instrument:
-    // 0: Voz Principal, 1: Coros, 2: Gtr Solo, 3: Gtr Ritmica, 4: Bajo,
-    // 5: Kick, 6: Snare, 7: Percusion, 8: Teclado/Piano, 9: Strings/Pad
     StageProfile prof;
     switch (instrumentIndex)
     {
@@ -87,15 +85,14 @@ StageProfile PresetManager::getRecommendedProfile(int styleIndex, int instrument
         case 2: prof = {  60.0f,  1.0f, 30.0f, -2.0f,  3.0f,  2.0f }; break; // Gtr Solo
         case 3: prof = { -70.0f, -1.5f, 22.0f, -1.5f,  1.5f,  1.0f }; break; // Gtr Ritmica
         case 4: prof = {   0.0f,  0.5f,  6.0f,  3.0f,  1.0f, -2.0f }; break; // Bajo
-        case 5: prof = {   0.0f,  1.5f,  5.0f,  3.5f, -2.0f,  2.0f }; break; // Kick
+        case 5: prof = {   0.0f,  1.5f,  5.0f,  3.5f, -2.0f,  2.0f }; break; // Kick / Bateria
         case 6: prof = { -10.0f,  0.5f, 18.0f,  0.5f,  1.5f,  2.5f }; break; // Snare
         case 7: prof = {  65.0f, -1.0f, 28.0f, -2.5f,  1.0f,  3.5f }; break; // Percusion
         case 8: prof = { -55.0f, -1.5f, 32.0f, -1.0f,  0.5f,  2.0f }; break; // Teclado
-        case 9: prof = {  45.0f, -2.5f, 50.0f, -2.0f, -1.0f,  2.0f }; break; // Strings
+        case 9: prof = {  45.0f, -2.5f, 50.0f, -2.0f, -1.0f,  2.0f }; break; // Strings / Vientos
         default: break;
     }
 
-    // Style offsets
     if (styleIndex == 1) // Pop Moderno
     {
         prof.reverb = juce::jlimit(0.0f, 100.0f, prof.reverb + 5.0f);
@@ -117,6 +114,17 @@ StageProfile PresetManager::getRecommendedProfile(int styleIndex, int instrument
         prof.reverb = juce::jlimit(0.0f, 100.0f, prof.reverb + 12.0f);
         prof.eqLow  = juce::jlimit(-12.0f, 12.0f, prof.eqLow + 1.0f);
         prof.eqHigh = juce::jlimit(-12.0f, 12.0f, prof.eqHigh + 1.5f);
+    }
+
+    // Smart L/R mirroring based on REAPER track name (e.g., "CORO L", "CORO R", "CUERDAS 1", "CUERDAS 2")
+    if (trackName.isNotEmpty())
+    {
+        auto t = trackName.trim().toUpperCase();
+        float absPan = std::max(35.0f, std::abs(prof.pan));
+        if (t.endsWith(" L") || t.endsWith("_L") || t.endsWith("-L") || t.endsWith(" 1"))
+            prof.pan = -absPan;
+        else if (t.endsWith(" R") || t.endsWith("_R") || t.endsWith("-R") || t.endsWith(" 2"))
+            prof.pan = absPan;
     }
 
     return prof;
@@ -145,15 +153,10 @@ void PresetManager::savePresetToFile(juce::Component* parent)
     fileChooser->launchAsync(flags, [this](const juce::FileChooser& fc)
     {
         auto file = fc.getResult();
-        if (file == juce::File{})
-            return;
-
-        if (!file.hasFileExtension(".xml"))
-            file = file.withFileExtension(".xml");
-
+        if (file == juce::File{}) return;
+        if (!file.hasFileExtension(".xml")) file = file.withFileExtension(".xml");
         auto state = apvts.copyState();
-        if (auto xml = state.createXml())
-            xml->writeTo(file);
+        if (auto xml = state.createXml()) xml->writeTo(file);
     });
     juce::ignoreUnused(parent);
 }
@@ -169,9 +172,7 @@ void PresetManager::loadPresetFromFile(juce::Component* parent)
     fileChooser->launchAsync(flags, [this](const juce::FileChooser& fc)
     {
         auto file = fc.getResult();
-        if (!file.existsAsFile())
-            return;
-
+        if (!file.existsAsFile()) return;
         if (auto xml = juce::XmlDocument::parse(file))
         {
             if (xml->hasTagName(apvts.state.getType()))

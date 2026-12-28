@@ -12,6 +12,7 @@ namespace StageColors
     inline const juce::Colour accentPurple  (0xffa855f7);
     inline const juce::Colour accentBlue    (0xff00b4ff);
     inline const juce::Colour accentElec    (0xff3b82f6);
+    inline const juce::Colour accentCyan    (0xff22d3ee);
     inline const juce::Colour textPrimary   (0xfff0f4ff);
     inline const juce::Colour textSecondary (0xff94a3b8);
     inline const juce::Colour clipMagenta   (0xffec4899);

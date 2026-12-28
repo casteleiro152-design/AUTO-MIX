@@ -81,7 +81,6 @@ void StageEngine::updateParameters(float panPercent,
     gainSmoothed.setTargetValue(targetGain);
     reverbMixSmoothed.setTargetValue(targetRev);
 
-    // Subtle room size adaptation with depth
     reverbParams.roomSize = juce::jmap(targetRev, 0.0f, 1.0f, 0.38f, 0.85f);
     reverbParams.damping  = juce::jmap(targetRev, 0.0f, 1.0f, 0.65f, 0.30f);
     reverb.setParameters(reverbParams);
@@ -114,7 +113,7 @@ void StageEngine::updateParameters(float panPercent,
     }
 }
 
-void StageEngine::process(juce::AudioBuffer<float>& buffer)
+void StageEngine::process(juce::AudioBuffer<float>& buffer, bool passthroughOnly)
 {
     if (!prepared || buffer.getNumSamples() == 0)
         return;
@@ -122,20 +121,24 @@ void StageEngine::process(juce::AudioBuffer<float>& buffer)
     const int numSamples = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
 
-    // Measure input peaks
     float inL = buffer.getMagnitude(0, 0, numSamples);
     float inR = numChannels > 1 ? buffer.getMagnitude(1, 0, numSamples) : inL;
     inputPeakL.store(inL, std::memory_order_relaxed);
     inputPeakR.store(inR, std::memory_order_relaxed);
 
-    // Ensure wetBuffer is large enough
+    if (passthroughOnly)
+    {
+        outputPeakL.store(inL, std::memory_order_relaxed);
+        outputPeakR.store(inR, std::memory_order_relaxed);
+        return;
+    }
+
     if (wetBuffer.getNumSamples() < numSamples)
         wetBuffer.setSize(2, numSamples, false, false, true);
 
     auto* left = buffer.getWritePointer(0);
     auto* right = numChannels > 1 ? buffer.getWritePointer(1) : nullptr;
 
-    // 1. 3-Band EQ
     for (int i = 0; i < numSamples; ++i)
     {
         float sL = lowShelfL.processSample(left[i]);
@@ -152,13 +155,12 @@ void StageEngine::process(juce::AudioBuffer<float>& buffer)
         }
     }
 
-    // 2. Equal-power Panning + copy to wet buffer
     auto* wetL = wetBuffer.getWritePointer(0);
     auto* wetR = wetBuffer.getWritePointer(1);
 
     for (int i = 0; i < numSamples; ++i)
     {
-        const float pan = panSmoothed.getNextValue(); // -1..1
+        const float pan = panSmoothed.getNextValue();
         const float angle = (pan + 1.0f) * 0.25f * juce::MathConstants<float>::pi;
         const float panGainL = std::cos(angle) * 1.41421356f;
         const float panGainR = std::sin(angle) * 1.41421356f;
@@ -177,12 +179,10 @@ void StageEngine::process(juce::AudioBuffer<float>& buffer)
         wetR[i] = pannedR;
     }
 
-    // 3. Stereo Stage Reverb
     juce::dsp::AudioBlock<float> wetBlock(wetBuffer.getArrayOfWritePointers(), 2, static_cast<size_t>(numSamples));
     juce::dsp::ProcessContextReplacing<float> wetContext(wetBlock);
     reverb.process(wetContext);
 
-    // 4. Mix Dry/Wet + Output Fader Gain
     for (int i = 0; i < numSamples; ++i)
     {
         const float revMix = reverbMixSmoothed.getNextValue();
@@ -195,7 +195,6 @@ void StageEngine::process(juce::AudioBuffer<float>& buffer)
             right[i] = (right[i] * dryAmt + wetR[i] * wetAmt) * gain;
     }
 
-    // Measure output peaks
     float outL = buffer.getMagnitude(0, 0, numSamples);
     float outR = numChannels > 1 ? buffer.getMagnitude(1, 0, numSamples) : outL;
     outputPeakL.store(outL, std::memory_order_relaxed);

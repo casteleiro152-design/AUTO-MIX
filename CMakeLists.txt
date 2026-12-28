@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(AutoMixStageStudio VERSION 1.0.0)
+project(AutoMixStageStudio VERSION 2.0.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -40,6 +40,7 @@ target_sources(AutoMixStageStudio
         Source/StageLookAndFeel.h
         Source/StageEngine.cpp
         Source/StageEngine.h
+        Source/StageHub.h
         Source/PresetManager.cpp
         Source/PresetManager.h
 )

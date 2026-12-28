@@ -19,7 +19,7 @@ public:
                           float eqHighDb,
                           bool isMuted);
 
-    void process(juce::AudioBuffer<float>& buffer);
+    void process(juce::AudioBuffer<float>& buffer, bool passthroughOnly);
 
     float getInputPeakL() const noexcept  { return inputPeakL.load(std::memory_order_relaxed); }
     float getInputPeakR() const noexcept  { return inputPeakR.load(std::memory_order_relaxed); }
@@ -30,7 +30,6 @@ private:
     double currentSampleRate = 44100.0;
     bool prepared = false;
 
-    // 3-Band Stereo IIR EQ (150 Hz Low Shelf, 1.2 kHz Peak, 6.0 kHz High Shelf)
     juce::dsp::IIR::Filter<float> lowShelfL, lowShelfR;
     juce::dsp::IIR::Filter<float> midPeakL, midPeakR;
     juce::dsp::IIR::Filter<float> highShelfL, highShelfR;
@@ -39,17 +38,14 @@ private:
     float lastMidDb  = -999.0f;
     float lastHighDb = -999.0f;
 
-    // Reverb for 2D stage depth
     juce::dsp::Reverb reverb;
     juce::dsp::Reverb::Parameters reverbParams;
     juce::AudioBuffer<float> wetBuffer;
 
-    // Smoothed controls to avoid zipper noise
     juce::SmoothedValue<float> panSmoothed;
     juce::SmoothedValue<float> gainSmoothed;
     juce::SmoothedValue<float> reverbMixSmoothed;
 
-    // Lock-free peak meters
     std::atomic<float> inputPeakL  { 0.0f };
     std::atomic<float> inputPeakR  { 0.0f };
     std::atomic<float> outputPeakL { 0.0f };
